@@ -1,0 +1,5 @@
+{
+  "name": "SlideGenius PDF Converter",
+  "description": "Instantly convert PDF documents into structured presentation slides using Gemini AI. Edit the generated content and export directly to PowerPoint (.pptx) format compatible with Google Slides.",
+  "requestFramePermissions": []
+}
