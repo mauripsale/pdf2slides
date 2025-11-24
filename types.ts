@@ -3,6 +3,10 @@ export interface Slide {
   title: string;
   imageUrl: string; // The rendered PDF page
   speakerNotes: string;
+  dimensions: {
+    width: number; // in points/pixels
+    height: number;
+  };
 }
 
 export interface PresentationData {

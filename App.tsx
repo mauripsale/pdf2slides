@@ -7,13 +7,14 @@ import ProcessingState from './components/ProcessingState';
 import { fileToBase64 } from './utils/fileUtils';
 import { renderPdfPagesToImages } from './utils/pdfRenderer';
 import { generateSlidesMetadata } from './services/gemini';
-import { Download, ChevronLeft, Layout, RefreshCw, Zap, Image as ImageIcon } from 'lucide-react';
+import { Download, ChevronLeft, Layout, RefreshCw, Zap, Image as ImageIcon, Loader2 } from 'lucide-react';
 
 const App: React.FC = () => {
   const [appState, setAppState] = useState<AppState>(AppState.IDLE);
   const [presentationData, setPresentationData] = useState<PresentationData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [statusMessage, setStatusMessage] = useState<string>('');
+  const [isExporting, setIsExporting] = useState<boolean>(false);
 
   const handleFileSelect = async (file: File) => {
     try {
@@ -21,20 +22,20 @@ const App: React.FC = () => {
       setErrorMsg('');
       
       // Step 1: Render PDF pages to images (Visual Fidelity)
-      setStatusMessage("Rendering PDF pages to images...");
-      const pageImages = await renderPdfPagesToImages(file);
+      setStatusMessage("Rendering ultra-high-res slides (this takes a moment)...");
+      const renderedPages = await renderPdfPagesToImages(file);
       
-      if (pageImages.length === 0) {
+      if (renderedPages.length === 0) {
         throw new Error("No pages extracted from PDF");
       }
 
       // Step 2: Analyze with Gemini (Structure & Notes)
       setStatusMessage("Analyzing content with Gemini...");
       const base64Pdf = await fileToBase64(file);
-      const metadataResponse = await generateSlidesMetadata(base64Pdf, pageImages.length);
+      const metadataResponse = await generateSlidesMetadata(base64Pdf, renderedPages.length);
       
       // Step 3: Combine Images with Metadata
-      const newSlides: Slide[] = pageImages.map((img, index) => {
+      const newSlides: Slide[] = renderedPages.map((pageData, index) => {
         // Find matching metadata or fallback
         const meta = metadataResponse.pages.find(p => p.pageNumber === index + 1) || {
           title: `Slide ${index + 1}`,
@@ -44,8 +45,12 @@ const App: React.FC = () => {
         return {
           id: `slide-${index}-${Date.now()}`,
           title: meta.title,
-          imageUrl: img,
-          speakerNotes: meta.speakerNotes
+          imageUrl: pageData.imageUrl,
+          speakerNotes: meta.speakerNotes,
+          dimensions: {
+            width: pageData.width,
+            height: pageData.height
+          }
         };
       });
 
@@ -62,39 +67,63 @@ const App: React.FC = () => {
     }
   };
 
-  const handleExport = () => {
-    if (!presentationData) return;
-
-    const pptx = new PptxGenJS();
-    pptx.layout = 'LAYOUT_16x9';
+  const handleExport = async () => {
+    if (!presentationData || presentationData.slides.length === 0) return;
     
-    pptx.author = 'SlideGenius';
-    pptx.company = 'SlideGenius AI';
-    pptx.title = presentationData.title;
-
-    // Create a slide for each page
-    presentationData.slides.forEach((slide) => {
-      const pptSlide = pptx.addSlide();
+    try {
+      setIsExporting(true);
+      const pptx = new PptxGenJS();
       
-      // Add the PDF page image as the full slide content
-      // We center it and make it fit within the slide
-      pptSlide.addImage({
-        data: slide.imageUrl,
-        x: '5%',
-        y: '5%',
-        w: '90%',
-        h: '90%',
-        sizing: { type: 'contain', align: 'center' }
+      // LOGIC FOR PERFECT RESOLUTION MATCHING:
+      // Instead of using a standard 16:9 layout, we define a Custom Layout 
+      // based on the dimensions of the FIRST slide of the PDF.
+      // PDF dimensions are usually in Points (pt).
+      // PPTXGenJS accepts inches. 1 inch = 72 points.
+      
+      const firstSlide = presentationData.slides[0];
+      const widthInInches = firstSlide.dimensions.width / 72;
+      const heightInInches = firstSlide.dimensions.height / 72;
+      
+      const layoutName = 'PDF_MATCHED_LAYOUT';
+      
+      pptx.defineLayout({ 
+        name: layoutName, 
+        width: widthInInches, 
+        height: heightInInches 
+      });
+      
+      pptx.layout = layoutName;
+      
+      pptx.author = 'SlideGenius';
+      pptx.company = 'SlideGenius AI';
+      pptx.title = presentationData.title;
+
+      // Create a slide for each page
+      presentationData.slides.forEach((slide) => {
+        const pptSlide = pptx.addSlide();
+        
+        // Add the PDF page image as the full slide content.
+        // By setting w/h to '100%', it fills our custom-sized slide exactly.
+        // Because the slide size matches the PDF aspect ratio, there is NO stretching.
+        pptSlide.addImage({
+          data: slide.imageUrl,
+          x: 0,
+          y: 0,
+          w: '100%',
+          h: '100%',
+        });
+
+        // Add speaker notes
+        pptSlide.addNotes(slide.speakerNotes);
       });
 
-      // Add hidden title for outline purposes (optional, but good for accessibility/navigation)
-      // We place it off-screen or very small if we want, but pptxgenjs doesn't support hidden nicely.
-      // We'll just rely on the image. 
-      // Actually, adding speaker notes is the key value here.
-      pptSlide.addNotes(slide.speakerNotes);
-    });
-
-    pptx.writeFile({ fileName: `${presentationData.title.replace(/\s+/g, '_')}_Presentation.pptx` });
+      await pptx.writeFile({ fileName: `${presentationData.title.replace(/\s+/g, '_')}_HighRes.pptx` });
+    } catch (err) {
+      console.error("Export failed", err);
+      alert("Failed to generate PowerPoint file. The file might be too large for the browser to handle.");
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const resetApp = () => {
@@ -102,6 +131,7 @@ const App: React.FC = () => {
     setPresentationData(null);
     setErrorMsg('');
     setStatusMessage('');
+    setIsExporting(false);
   };
 
   return (
@@ -143,18 +173,18 @@ const App: React.FC = () => {
           <div className="max-w-3xl mx-auto text-center animate-in fade-in slide-in-from-bottom-4 duration-700">
             <h1 className="text-4xl md:text-5xl font-extrabold text-slate-900 mb-6 tracking-tight">
               PDF to Slides <br className="hidden md:block"/>
-              <span className="text-primary">Without Losing Context</span>
+              <span className="text-primary">Pixel-Perfect Conversion</span>
             </h1>
             <p className="text-lg text-slate-600 mb-10 max-w-2xl mx-auto leading-relaxed">
-              Convert your PDF documents into presentations while preserving <strong>100% of the visual layout</strong>, images, and fonts. Our AI simply adds speaker notes and organization.
+              Convert your PDF documents into presentations while preserving <strong>exact resolution and dimensions</strong>. Our AI adds the speaker notes, while we keep your visuals pristine.
             </p>
             
             <FileUpload onFileSelect={handleFileSelect} isProcessing={false} />
 
             <div className="mt-16 grid grid-cols-1 md:grid-cols-3 gap-8 text-left">
               {[
-                { icon: ImageIcon, title: "Visual Fidelity", desc: "Every slide looks exactly like the PDF page. No broken layouts." },
-                { icon: Zap, title: "AI Powered Notes", desc: "Gemini analyzes each page to generate professional speaker notes." },
+                { icon: ImageIcon, title: "Lossless Quality", desc: "Uses 5x render scaling and PNG format to match professional print quality." },
+                { icon: Layout, title: "Exact Dimensions", desc: "The PowerPoint slide size adjusts to match your PDF page size perfectly." },
                 { icon: Download, title: "Universal Format", desc: "Export as .pptx compatible with PowerPoint and Google Slides." }
               ].map((feature, idx) => (
                 <div key={idx} className="bg-white p-6 rounded-xl shadow-sm border border-slate-100">
@@ -210,10 +240,24 @@ const App: React.FC = () => {
               
               <button
                 onClick={handleExport}
-                className="flex items-center justify-center bg-secondary hover:bg-secondary/90 text-white font-medium px-6 py-3 rounded-lg shadow-lg shadow-secondary/25 transition-all transform hover:-translate-y-0.5 active:translate-y-0"
+                disabled={isExporting}
+                className={`flex items-center justify-center font-medium px-6 py-3 rounded-lg shadow-lg transition-all transform hover:-translate-y-0.5 active:translate-y-0 ${
+                  isExporting 
+                    ? 'bg-slate-300 text-slate-500 cursor-not-allowed shadow-none' 
+                    : 'bg-secondary hover:bg-secondary/90 text-white shadow-secondary/25'
+                }`}
               >
-                <Download className="w-5 h-5 mr-2" />
-                Download Presentation (.pptx)
+                {isExporting ? (
+                  <>
+                    <Loader2 className="w-5 h-5 mr-2 animate-spin" />
+                    Generating High-Res File...
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-5 h-5 mr-2" />
+                    Download Presentation (.pptx)
+                  </>
+                )}
               </button>
             </div>
 
